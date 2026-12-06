@@ -1,0 +1,817 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Optional server history (made by recorder.py). Relative paths and full URLs both work. -->
+<meta name="history-url" content="https://raw.githubusercontent.com/muradwp99/btc-heatmap/data/history.json">
+<title>BTC liquidity heatmap</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE   calm instrument panel at night: numbers first, plain words beside them
+   IDEA    a thermal camera pointed at the order book: cold blue = few orders, red = a wall
+   PICTURE the heatmap itself, full width, with price line, trade bubbles and labelled walls on top
+   COLOUR  night navy field; heat blue > cyan > yellow > orange > red; buy green, sell red, liquidations violet
+   TYPE    Barlow Semi Condensed, tabular numbers */
+:root {
+  --ink: #0A1322; --panel: #0F1C30; --line: #1F3352; --text: #D6E0EE; --muted: #8597B0;
+  --buy: #2FD17E; --sell: #FF4D5E; --liq: #C77DFF; --hot: #FFC23D; --cream: #FFF3D6;
+}
+* { box-sizing: border-box; min-width: 0; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--ink); color: var(--text);
+  font-family: "Barlow Semi Condensed", "Segoe UI", system-ui, sans-serif;
+  font-size: 15px; line-height: 1.45; font-variant-numeric: tabular-nums;
+}
+header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 22px; padding: 9px 16px; border-bottom: 1px solid var(--line); }
+h1 { margin: 0; font-size: 21px; font-weight: 600; }
+.src { margin-left: 8px; color: var(--muted); }
+.quote { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+#px { font-size: 30px; font-weight: 600; color: var(--cream); }
+#chg.up { color: var(--buy); } #chg.down { color: var(--sell); }
+#status::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--hot); vertical-align: 1px; }
+#status[data-kind="ok"]::before { background: var(--buy); }
+#status[data-kind="bad"]::before { background: var(--sell); }
+.muted { color: var(--muted); }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 7px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.bar label { color: var(--muted); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; }
+.seg button[aria-pressed="true"] { background: #1B3358; color: var(--cream); }
+button, select, input { font: inherit; color: var(--text); }
+button { cursor: pointer; min-height: 34px; padding: 4px 11px; border-radius: 6px; background: transparent; border: 1px solid var(--line); }
+button:hover { border-color: var(--muted); }
+#live[aria-pressed="true"] { border-color: var(--buy); color: var(--buy); }
+select, input[type="number"] { min-height: 34px; padding: 4px 6px; border-radius: 6px; background: var(--ink); border: 1px solid var(--line); }
+input[type="number"] { width: 96px; }
+input[type="range"] { accent-color: var(--hot); }
+:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+.legend { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.legend .scale { width: 170px; height: 10px; border-radius: 3px; background: linear-gradient(90deg, #0E2846, #1565A0, #29B6F6, #FFE45C, #FF9F1C, #FF3B30); }
+.legend .ticks { display: flex; justify-content: space-between; width: 170px; font-size: 12px; color: var(--muted); }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 330px; }
+.chart { position: relative; min-height: 340px; touch-action: none; }
+#c { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
+#c.dragging { cursor: grabbing; }
+#tip { position: absolute; z-index: 2; pointer-events: none; max-width: 340px; padding: 8px 10px; border-radius: 6px; background: rgba(8, 16, 30, 0.95); border: 1px solid #2C4A75; color: var(--text); font-size: 14px; line-height: 1.4; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
+#tip .h { color: var(--cream); font-weight: 600; }
+#tip .buy { color: var(--buy); } #tip .sell { color: var(--sell); } #tip .liq { color: var(--liq); }
+#tip .m { color: var(--muted); margin-top: 4px; }
+aside { overflow: auto; padding: 12px 16px 18px; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 16px; }
+h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+.sum { padding: 9px 11px; border-radius: 6px; background: #13294A; color: var(--cream); }
+.sit p { margin: 0 0 7px; }
+.sit .k { color: var(--muted); display: block; font-size: 13px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th { text-align: left; color: var(--muted); font-weight: 400; padding: 2px 0; }
+td { padding: 3px 0; border-top: 1px solid #172A45; }
+td.n, th.n { text-align: right; }
+.s-buy { color: var(--buy); } .s-sell { color: var(--sell); } .s-liq { color: var(--liq); }
+.controls { display: grid; grid-template-columns: auto 1fr; gap: 7px 12px; align-items: center; }
+.controls label { color: var(--muted); }
+.help p { margin: 0 0 6px; color: var(--muted); }
+.help b { color: var(--text); font-weight: 600; }
+footer { padding: 7px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+@media (max-width: 900px) {
+  body { overflow: auto; } html, body { height: auto; }
+  main { display: block; } .chart { height: 68vh; }
+  aside { border-left: 0; border-top: 1px solid var(--line); overflow: visible; }
+  .legend { margin-left: 0; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>BTC liquidity heatmap</h1><span class="src">Order books from Binance, OKX and Coinbase, futures data from Bybit, live</span></div>
+  <div class="quote"><span id="px">&nbsp;</span><span id="chg"></span><span id="status" data-kind="wait">Connecting</span></div>
+</header>
+<div class="bar">
+  <div class="seg" role="group" aria-label="What to show">
+    <button id="m-book" type="button" aria-pressed="true">Order book heatmap</button>
+    <button id="m-liq" type="button" aria-pressed="false">Liquidation map (estimate)</button>
+  </div>
+  <label for="win">Time</label>
+  <select id="win">
+    <option value="fit" selected>All recorded</option>
+    <option value="300000">5 min</option><option value="900000">15 min</option><option value="1800000">30 min</option>
+    <option value="3600000">1 hour</option><option value="14400000">4 hours</option><option value="43200000">12 hours</option>
+    <option value="86400000">24 hours</option><option value="172800000">2 days</option>
+    <option value="custom" hidden>Custom</option>
+  </select>
+  <label for="rng">Price range</label>
+  <select id="rng">
+    <option value="0.005">±0.5%</option><option value="0.01" selected>±1%</option><option value="0.02">±2%</option>
+    <option value="0.05">±5%</option><option value="0.1">±10%</option><option value="0.25">±25%</option><option value="0.5">±50%</option>
+    <option value="custom" hidden>Custom</option>
+  </select>
+  <label for="goto">Go to price</label>
+  <input id="goto" type="number" inputmode="numeric" placeholder="38000" min="1" step="100">
+  <button id="go" type="button">Go</button>
+  <button id="live" type="button" aria-pressed="true">● Live</button>
+  <div class="legend">
+    <div><div class="scale"></div><div class="ticks"><span>0</span><span id="lg1"></span><span id="lg2"></span><span id="lg3"></span></div></div>
+    <span class="muted" id="lgu"></span>
+  </div>
+</div>
+<main>
+  <div class="chart" id="chart">
+    <canvas id="c" aria-label="Heatmap: time left to right, price bottom to top. Blue means few orders waiting at a price, yellow more, red a very large wall."></canvas>
+    <div id="tip" hidden></div>
+  </div>
+  <aside>
+    <section>
+      <h2>What is happening now</h2>
+      <div class="sum" id="summary">Loading…</div>
+      <div class="sit" id="sit" style="margin-top:10px"></div>
+    </section>
+    <section>
+      <h2>Biggest order walls now (±10%)</h2>
+      <table><thead><tr><th>Side</th><th class="n">Price</th><th class="n">BTC</th><th class="n">Orders</th><th class="n">Away</th></tr></thead><tbody id="walls"></tbody></table>
+      <p class="muted" style="margin:6px 0 0;font-size:13px">Orders = number of separate orders on OKX and Coinbase at that price (Binance does not publish counts).</p>
+    </section>
+    <section>
+      <h2>Liquidation zones (estimate)</h2>
+      <table><thead><tr><th>Who</th><th class="n">Price</th><th class="n">BTC</th><th class="n">Away</th></tr></thead><tbody id="liqz"></tbody></table>
+    </section>
+    <section>
+      <h2>Recent real liquidations</h2>
+      <table><thead><tr><th>Time</th><th>Who</th><th class="n">Price</th><th class="n">BTC</th></tr></thead><tbody id="liqr"></tbody></table>
+    </section>
+    <section>
+      <h2>Settings</h2>
+      <div class="controls">
+        <label for="source">Order books</label>
+        <select id="source"><option value="all" selected>All (Binance + OKX + Coinbase)</option><option value="0">Binance spot only</option><option value="1">OKX perpetual only</option><option value="2">Coinbase only</option></select>
+        <label for="okxEvery">OKX refresh</label>
+        <select id="okxEvery"><option value="5000">5 s</option><option value="10000" selected>10 s</option><option value="30000">30 s</option></select>
+        <label for="cbEvery">Coinbase full book</label>
+        <select id="cbEvery"><option value="15000">every 15 s</option><option value="30000" selected>every 30 s</option><option value="60000">every 60 s</option></select>
+        <label for="contrast">Contrast</label>
+        <input id="contrast" type="range" min="1" max="9" step="1" value="5">
+        <label for="marks">Wall labels</label>
+        <select id="marks"><option value="3" selected>Top 3 each side</option><option value="5">Top 5 each side</option><option value="1">Biggest only</option><option value="0">Off</option></select>
+        <label for="bubbles">Trade bubbles</label>
+        <select id="bubbles"><option value="auto" selected>Big trades only</option><option value="all">All</option><option value="off">Off</option></select>
+        <label for="pause">Picture</label>
+        <button id="pause" type="button">Pause</button>
+      </div>
+    </section>
+    <section class="help">
+      <h2>How to read it</h2>
+      <p><b>Colour = how much BTC is waiting at that price.</b> Blue: a little. Yellow: a lot. Red: a very large wall.</p>
+      <p><b>Labelled lines</b> mark the biggest walls in view. ★ is the biggest on each side.</p>
+      <p><b>Above the price line</b> are sell orders (people waiting to sell). <b>Below</b> are buy orders.</p>
+      <p><b>Green bubbles</b>: market buys. <b>Red bubbles</b>: market sells. Bigger bubble, bigger trade.</p>
+      <p><b>Right side</b>: the book right now (green buy, red sell) and the violet liquidation estimate.</p>
+      <p><b>Bottom bars</b>: traded volume (green buys, red sells).</p>
+      <p><b>Violet triangles</b>: real liquidations. ▼ a long was force-closed (forced sell), ▲ a short was force-closed (forced buy).</p>
+      <p><b>Move around</b>: drag to move in time and price, mouse wheel to zoom time, Shift + wheel (or wheel over the price axis) to zoom price, type a price in Go to price, press Live to come back. Double-click resets the view.</p>
+      <p><b>History</b>: this page records the books while it is open and keeps 24 hours in this browser. Far prices (for example 20,000 or 80,000) come from Coinbase's full book, refreshed every 30 s.</p>
+    </section>
+  </aside>
+</main>
+<footer>Real data from Binance spot, OKX, Coinbase and Bybit futures, read only, no account. The liquidation map is a model, not real orders. Walls can be pulled before price arrives. Information only, not advice.</footer>
+<script>
+{
+'use strict';
+// ───────────────────────── sources
+const BIN_REST = 'https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=5000';
+const BIN_KL = 'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=1000';
+const BIN_WS = 'wss://data-stream.binance.vision/stream?streams=btcusdt@depth@100ms/btcusdt@aggTrade';
+const OKX_BOOK = 'https://www.okx.com/api/v5/market/books-full?instId=BTC-USDT-SWAP&sz=5000';
+const OKX_LIQ = 'https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=BTC-USDT&state=filled&limit=100';
+const OKX_CT = 0.01;                                   // BTC per OKX BTC-USDT-SWAP contract
+const CB_BOOK = 'https://api.exchange.coinbase.com/products/BTC-USD/book?level=2';   // full book, every price level
+const BY = 'https://api.bybit.com/v5/market/';
+const BY_WS = 'wss://stream.bybit.com/v5/public/linear';
+// ───────────────────────── storage tiers
+const LIVE_PCT = 0.02, LIVE_MAX = 1800;                // 1 s columns, $1 rows, ±2 %, 30 min in memory
+const HIST_PCT = 0.025, HIST_MS = 10000;               // 10 s columns, $5 rows, ±2.5 %
+const DEEP_LO = 0.3, DEEP_HI = 2.0, DEEP_MS = 60000, DEEP_BIN = 25;   // 1 min columns, $25 rows, 30 %-200 % of price
+const KEEP = 24 * 3600e3;                              // saved in this browser for 24 h
+const LEV = [[10, 0.30], [25, 0.30], [50, 0.25], [100, 0.15]], MMR = 0.005;   // liquidation model assumptions
+const DEPTH_W = 104, LIQ_W = 44, AXIS_W = 66, TIME_H = 20, VOL_H = 62;
+const SRC_NAME = ['Binance', 'OKX', 'Coinbase'];
+
+// ───────────────────────── state
+const $ = (id) => document.getElementById(id);
+const canvas = $('c'), ctx = canvas.getContext('2d'), off = document.createElement('canvas'), octx = off.getContext('2d');
+const bids = new Map(), asks = new Map();                                  // Binance: price -> BTC
+const okx = { bids: new Map(), asks: new Map(), ok: false };               // OKX: price -> [BTC, orders]
+const cb = { bids: new Map(), asks: new Map(), ok: false, ts: 0 };         // Coinbase: price -> [BTC, orders]
+let lastUpdateId = 0, synced = false, seqStarted = false, loading = false, buffer = [], ws = null, retry = 0, lastMsg = 0;
+let lastTrade = NaN, tBuy = 0, tSell = 0, pvBuy = 0, pvSell = 0;
+const live = [], hist = [], deep = [], mins = [], minIdx = new Map();
+let liqEvents = [], bands = [], openBands = [];
+const by = { oi: [], ratio: NaN, funding: NaN, chg24: NaN };
+let paused = false, mode = 'book', frame = null, geom = null, lastHist = 0, lastDeep = 0, db = null;
+const view = { follow: true, autoPrice: true, tEnd: Date.now(), msPx: NaN, pc: NaN, ppx: NaN };
+
+const fmt = (x, d = 0) => (isFinite(x) ? x.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : '–');
+const fmtQ = (q) => (q >= 1000 ? (q / 1000).toFixed(1) + 'K' : q >= 100 ? q.toFixed(0) : q >= 10 ? q.toFixed(1) : q.toFixed(2));
+const usd = (v) => (v >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? '$' + (v / 1e6).toFixed(2) + 'M' : '$' + (v / 1e3).toFixed(0) + 'K');
+const hms = (ms) => new Date(ms).toLocaleTimeString('en-GB', { hour12: false });
+const hm = (ms) => { const d = new Date(ms); return d.toLocaleTimeString('en-GB', { hour12: false, hour: '2-digit', minute: '2-digit' }); };
+const dhm = (ms) => { const d = new Date(ms); return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) + ' ' + hm(ms); };
+const pctS = (x) => (x > 0 ? '+' : '') + x.toFixed(2) + '%';
+function setStatus(s, kind) { $('status').textContent = s; $('status').dataset.kind = kind; }
+async function getJSON(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+function lastIdx(arr, tt) { let lo = 0, hi = arr.length - 1, ans = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (arr[m].t <= tt) { ans = m; lo = m + 1; } else hi = m - 1; } return ans; }
+
+// ───────────────────────── Binance spot book (local order book, Binance procedure) and trades
+function applyLevels(map, lv) { for (let i = 0; i < lv.length; i++) { const p = +lv[i][0], q = +lv[i][1]; if (q === 0) map.delete(p); else map.set(p, q); } }
+function connect() {
+  synced = false; seqStarted = false; buffer = [];
+  setStatus('Connecting', 'wait');
+  try { ws = new WebSocket(BIN_WS); } catch (e) { reconnect(); return; }
+  ws.onopen = () => { retry = 0; setStatus('Syncing', 'wait'); loadSnapshot(); };
+  ws.onmessage = (ev) => {
+    let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+    const d = m.data; if (!d) return; lastMsg = Date.now();
+    if (d.e === 'depthUpdate') { if (!synced) { buffer.push(d); if (buffer.length > 3000) buffer.shift(); } else applyDiff(d); }
+    else if (d.e === 'aggTrade') onTrade(d);
+  };
+  ws.onclose = () => { synced = false; reconnect(); };
+  ws.onerror = () => { try { ws.close(); } catch (e) { /* closing */ } };
+}
+function reconnect() { const w = Math.min(30000, 1000 * 2 ** retry++); setStatus('Reconnecting in ' + Math.round(w / 1000) + ' s', 'bad'); setTimeout(connect, w); }
+async function loadSnapshot() {
+  if (loading) return; loading = true;
+  try {
+    const s = await getJSON(BIN_REST);
+    if (buffer.length && s.lastUpdateId < buffer[0].U) { loading = false; setTimeout(loadSnapshot, 400); return; }
+    bids.clear(); asks.clear(); applyLevels(bids, s.bids); applyLevels(asks, s.asks);
+    lastUpdateId = s.lastUpdateId; seqStarted = false; synced = true; loading = false;
+    const pend = buffer; buffer = [];
+    for (const d of pend) if (!applyDiff(d)) return;
+    setStatus('Live', 'ok');
+  } catch (e) { loading = false; setStatus('Order book retrying', 'bad'); setTimeout(loadSnapshot, 3000); }
+}
+function applyDiff(d) {
+  if (d.u <= lastUpdateId) return true;
+  if (!seqStarted) { if (d.U > lastUpdateId + 1) { resync(); return false; } seqStarted = true; }
+  else if (d.U !== lastUpdateId + 1) { resync(); return false; }
+  applyLevels(bids, d.b); applyLevels(asks, d.a); lastUpdateId = d.u; return true;
+}
+function resync() { synced = false; seqStarted = false; buffer = []; setStatus('Resyncing', 'wait'); loadSnapshot(); }
+function onTrade(d) {
+  const p = +d.p, q = +d.q, tt = +d.T; lastTrade = p;
+  if (d.m) { tSell += q; pvSell += p * q; } else { tBuy += q; pvBuy += p * q; }   // m = buyer was maker, so a market sell
+  const mt = Math.floor(tt / 60000) * 60000;
+  let b = minIdx.get(mt);
+  if (!b) { b = { t: mt, o: p, h: p, l: p, c: p, v: 0, b: 0 }; mins.push(b); minIdx.set(mt, b); }
+  b.h = Math.max(b.h, p); b.l = Math.min(b.l, p); b.c = p; b.v += q; if (!d.m) b.b += q;
+}
+
+// ───────────────────────── OKX perpetual and Coinbase full books (with order counts), polled
+async function pollOkx() {
+  try {
+    const d = (await getJSON(OKX_BOOK)).data[0];
+    const fill = (m, arr) => { m.clear(); for (const a of arr) m.set(+a[0], [+a[1] * OKX_CT, +a[a.length - 1]]); };
+    fill(okx.bids, d.bids); fill(okx.asks, d.asks); okx.ok = true;
+  } catch (e) { okx.ok = false; }
+  setTimeout(pollOkx, +$('okxEvery').value);
+}
+async function pollCb() {
+  try {
+    const j = await getJSON(CB_BOOK);
+    const fill = (m, arr) => { m.clear(); for (const a of arr) { const p = +a[0]; if (p > 100 && p < 1e6) m.set(p, [+a[1], +a[2]]); } };
+    fill(cb.bids, j.bids); fill(cb.asks, j.asks); cb.ok = true; cb.ts = Date.now();
+    if (!lastDeep || Date.now() - lastDeep > 5000) sample(true);
+  } catch (e) { cb.ok = false; }
+  setTimeout(pollCb, +$('cbEvery').value);
+}
+
+// ───────────────────────── Bybit futures data and the liquidation model
+async function loadBybit() {
+  try { const tk = (await getJSON(BY + 'tickers?category=linear&symbol=BTCUSDT')).result.list[0]; by.funding = +tk.fundingRate * 100; by.chg24 = +tk.price24hPcnt * 100; } catch (e) { /* keep */ }
+  try { by.ratio = +(await getJSON(BY + 'account-ratio?category=linear&symbol=BTCUSDT&period=5min&limit=1')).result.list[0].buyRatio; } catch (e) { /* keep */ }
+}
+async function loadOiModel() {
+  try {
+    let pts = [], cursor = '';
+    for (let k = 0; k < 3; k++) {
+      const j = await getJSON(BY + 'open-interest?category=linear&symbol=BTCUSDT&intervalTime=5min&limit=200' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
+      pts = pts.concat(j.result.list.map((x) => ({ t: +x.timestamp, v: +x.openInterest })));
+      cursor = j.result.nextPageCursor; if (!cursor) break;
+    }
+    pts.sort((a, b) => a.t - b.t);
+    const kl = (await getJSON(BY + 'kline?category=linear&symbol=BTCUSDT&interval=5&limit=1000')).result.list;
+    by.oi = pts; buildBands(pts, new Map(kl.map((r) => [+r[0], { h: +r[2], l: +r[3], c: +r[4] }])));
+  } catch (e) { /* model stays as it was */ }
+}
+// Each new BTC of open interest is one long and one short. Their liquidation prices come from the assumed
+// leverage mix; a band lives until price touches it. Falling open interest shrinks every open band.
+function buildBands(pts, km) {
+  const all = [], open = []; let prev = null;
+  for (const o of pts) {
+    const k = km.get(o.t - 300000) || km.get(o.t);
+    if (!k) { prev = o; continue; }
+    for (let i = open.length - 1; i >= 0; i--) { const b = open[i]; if ((b.side === 'long' && k.l <= b.p) || (b.side === 'short' && k.h >= b.p)) { b.t1 = o.t; open.splice(i, 1); } }
+    if (prev) {
+      const d = o.v - prev.v;
+      if (d > 0) for (const [L, w] of LEV) {
+        const lo = { t0: o.t, t1: Infinity, p: k.c * (1 - 1 / L + MMR), q: w * d, side: 'long', lev: L };
+        const sh = { t0: o.t, t1: Infinity, p: k.c * (1 + 1 / L - MMR), q: w * d, side: 'short', lev: L };
+        all.push(lo, sh); open.push(lo, sh);
+      } else if (d < 0 && prev.v > 0) { const f = 1 + d / prev.v; for (const b of open) b.q *= f; }
+    }
+    prev = o;
+  }
+  bands = all; openBands = open;
+}
+function checkBandHits(price, tt) { for (let i = openBands.length - 1; i >= 0; i--) { const b = openBands[i]; if ((b.side === 'long' && price <= b.p) || (b.side === 'short' && price >= b.p)) { b.t1 = tt; openBands.splice(i, 1); } } }
+
+// ───────────────────────── real liquidations: OKX recent (REST) + Bybit live (WebSocket)
+async function loadOkxLiq() {
+  try {
+    const det = (await getJSON(OKX_LIQ)).data[0].details || [];
+    for (const d of det) liqEvents.push({ t: +d.ts, p: +d.bkPx, q: +d.sz * OKX_CT, side: d.side === 'sell' ? 'long' : 'short', ex: 'OKX' });
+    dedupeLiq();
+  } catch (e) { /* optional */ }
+}
+function bybitWs() {
+  let w, ping;
+  try { w = new WebSocket(BY_WS); } catch (e) { setTimeout(bybitWs, 10000); return; }
+  w.onopen = () => { w.send(JSON.stringify({ op: 'subscribe', args: ['allLiquidation.BTCUSDT'] })); ping = setInterval(() => { try { w.send('{"op":"ping"}'); } catch (e) { /* closed */ } }, 20000); };
+  w.onmessage = (e) => {
+    let m; try { m = JSON.parse(e.data); } catch (x) { return; }
+    if (m.topic === 'allLiquidation.BTCUSDT' && Array.isArray(m.data)) {
+      for (const d of m.data) liqEvents.push({ t: +d.T, p: +d.p, q: +d.v, side: d.S === 'Buy' ? 'long' : 'short', ex: 'Bybit' });   // S = side of the liquidated position
+      dedupeLiq();
+    }
+  };
+  w.onclose = () => { clearInterval(ping); setTimeout(bybitWs, 5000); };
+  w.onerror = () => { try { w.close(); } catch (e) { /* closing */ } };
+}
+function dedupeLiq() { const s = new Set(); liqEvents.sort((a, b) => a.t - b.t); liqEvents = liqEvents.filter((x) => { const k = x.ex + x.t + x.p + x.q; if (s.has(k)) return false; s.add(k); return true; }).slice(-3000); }
+
+// ───────────────────────── history: price bars, server history, this browser's recording
+async function loadKlines() {
+  try {
+    const a = await getJSON(BIN_KL), b = await getJSON(BIN_KL + '&endTime=' + (a[0][0] - 1));
+    for (const r of b.concat(a)) { const mt = +r[0]; if (minIdx.has(mt)) continue; const bar = { t: mt, o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], b: +r[9] }; mins.push(bar); minIdx.set(mt, bar); }
+    mins.sort((x, y) => x.t - y.t);
+    if (!isFinite(lastTrade) && mins.length) lastTrade = mins[mins.length - 1].c;
+  } catch (e) { /* history optional */ }
+}
+// recorder.py output: {bin, cadence_ms, snaps: [[time_ms, first_row, [BTC x100 per row...]], ...]}
+async function loadServerHistory() {
+  const url = (document.querySelector('meta[name="history-url"]') || {}).content;
+  if (!url) return;
+  try {
+    const j = await getJSON(url);
+    const span = (j.cadence_ms || 300000) * 1.6;
+    for (const s of j.snaps || []) { const data = Float32Array.from(s[2], (v) => v / 100); deep.push({ t: s[0], base: s[1], bin: j.bin, data, span, srv: true }); }
+    deep.sort((a, b) => a.t - b.t);
+  } catch (e) { /* no server history (opened as a local file, or not published yet) */ }
+}
+function openDb() {
+  return new Promise((res) => {
+    try {
+      const r = indexedDB.open('btc-heatmap', 2);
+      r.onupgradeneeded = () => { for (const s of ['hist', 'deep']) if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s, { keyPath: 't' }); };
+      r.onsuccess = () => res(r.result); r.onerror = () => res(null);
+    } catch (e) { res(null); }
+  });
+}
+async function loadSaved() {
+  db = await openDb(); if (!db) return;
+  const from = Date.now() - KEEP;
+  for (const [store, arr] of [['hist', hist], ['deep', deep]]) {
+    try {
+      await new Promise((res) => {
+        const st = db.transaction(store, 'readwrite').objectStore(store);
+        st.delete(IDBKeyRange.upperBound(from));
+        const rq = st.getAll(IDBKeyRange.lowerBound(from));
+        rq.onsuccess = () => { for (const c of rq.result) arr.push(c); arr.sort((a, b) => a.t - b.t); res(); };
+        rq.onerror = () => res();
+      });
+    } catch (e) { /* nothing saved */ }
+  }
+}
+function save(store, c) { if (!db) return; try { db.transaction(store, 'readwrite').objectStore(store).put(c); } catch (e) { /* full or blocked */ } }
+
+// ───────────────────────── combined book
+function srcOn(i) { const v = $('source').value; return v === 'all' || +v === i; }
+function eachLevel(side, fn) {
+  if (srcOn(0) && synced) for (const [p, q] of (side === 'b' ? bids : asks)) fn(p, q, 0, 0);
+  if (srcOn(1) && okx.ok) for (const [p, v] of (side === 'b' ? okx.bids : okx.asks)) fn(p, v[0], v[1], 1);
+  if (srcOn(2) && cb.ok) for (const [p, v] of (side === 'b' ? cb.bids : cb.asks)) fn(p, v[0], v[1], 2);
+}
+function bestOf(b, a) { let bb = -Infinity, ba = Infinity; for (const p of b.keys()) if (p > bb) bb = p; for (const p of a.keys()) if (p < ba) ba = p; return bb < ba ? (bb + ba) / 2 : NaN; }
+function midNow() {
+  let m = synced && bids.size ? bestOf(bids, asks) : NaN;
+  if (!isFinite(m) && okx.ok) m = bestOf(okx.bids, okx.asks);
+  if (!isFinite(m) && cb.ok) m = bestOf(cb.bids, cb.asks);
+  return isFinite(m) ? m : lastTrade;
+}
+function column(lo, hi, bin) {
+  const base = Math.floor(lo / bin), n = Math.ceil((hi - lo) / bin) + 2, data = new Float32Array(n);
+  const add = (p, q) => { const i = Math.floor(p / bin) - base; if (i >= 0 && i < n) data[i] += q; };
+  eachLevel('b', add); eachLevel('a', add);
+  return { base, bin, data };
+}
+// Book now, summed into rows of `step` dollars: BTC per side, orders per side, BTC per exchange
+function bookRows(step, r0, rows) {
+  const o = { b: new Float32Array(rows), a: new Float32Array(rows), nb: new Float32Array(rows), na: new Float32Array(rows), ex: [new Float32Array(rows), new Float32Array(rows), new Float32Array(rows)] };
+  eachLevel('b', (p, q, n, s) => { const r = Math.floor(p / step) - r0; if (r >= 0 && r < rows) { o.b[r] += q; o.nb[r] += n; o.ex[s][r] += q; } });
+  eachLevel('a', (p, q, n, s) => { const r = Math.floor(p / step) - r0; if (r >= 0 && r < rows) { o.a[r] += q; o.na[r] += n; o.ex[s][r] += q; } });
+  return o;
+}
+
+// ───────────────────────── sampling: live column every second, saved columns every 10 s and every minute
+function sample(deepOnly) {
+  const mid = midNow();
+  if (!isFinite(mid) || (!synced && !okx.ok && !cb.ok)) return;
+  const now = Date.now(), last = isFinite(lastTrade) ? lastTrade : mid;
+  if ((now - lastDeep >= DEEP_MS || deepOnly === true) && (cb.ok || !srcOn(2))) {
+    lastDeep = now;
+    const d = { t: now, ...column(mid * DEEP_LO, mid * DEEP_HI, DEEP_BIN), span: DEEP_MS * 2 };
+    deep.push(d); save('deep', d);
+    while (deep.length && deep[0].t < now - KEEP) deep.shift();
+  }
+  if (deepOnly === true) { requestDraw(); return; }
+  live.push({ t: now, mid, last, ...column(mid * (1 - LIVE_PCT), mid * (1 + LIVE_PCT), 1), buy: tBuy, sell: tSell, vb: tBuy ? pvBuy / tBuy : NaN, vs: tSell ? pvSell / tSell : NaN });
+  tBuy = tSell = pvBuy = pvSell = 0;
+  while (live.length > LIVE_MAX) live.shift();
+  if (now - lastHist >= HIST_MS) {
+    lastHist = now;
+    const h = { t: now, mid, ...column(mid * (1 - HIST_PCT), mid * (1 + HIST_PCT), 5) };
+    hist.push(h); save('hist', h);
+    while (hist.length && hist[0].t < now - KEEP) hist.shift();
+  }
+  checkBandHits(last, now);
+  $('px').textContent = fmt(last, 2);
+  if (isFinite(by.chg24)) { $('chg').textContent = pctS(by.chg24) + ' 24h'; $('chg').className = by.chg24 >= 0 ? 'up' : 'down'; }
+  updatePanel(mid);
+  if (!paused) requestDraw();
+}
+
+// ───────────────────────── heat colour scale: navy -> blue -> cyan -> yellow -> orange -> red
+const LUT = (() => {
+  const st = [[0, [10, 19, 34]], [0.07, [14, 40, 70]], [0.22, [21, 101, 160]], [0.4, [41, 182, 246]], [0.58, [255, 228, 92]], [0.76, [255, 159, 28]], [0.9, [255, 59, 48]], [1, [255, 30, 30]]];
+  const o = new Uint8ClampedArray(256 * 3);
+  for (let i = 0; i < 256; i++) { const v = i / 255; let k = 0; while (k < st.length - 2 && v > st[k + 1][0]) k++; const [a, ca] = st[k], [b, cb2] = st[k + 1], f = (v - a) / (b - a); for (let j = 0; j < 3; j++) o[i * 3 + j] = ca[j] + (cb2[j] - ca[j]) * f; }
+  return o;
+})();
+const NICE_STEP = [1, 2, 5, 10, 20, 25, 50, 100, 250, 500, 1000, 2500];
+const NICE_T = [1000, 5000, 15000, 60000, 300000, 900000, 3600000, 14400000];
+
+// BTC between pLo and pLo + step in a stored column (rows of col.bin dollars; partial rows count by share)
+function rangeSum(col, pLo, step) {
+  const a = pLo / col.bin - col.base, b = (pLo + step) / col.bin - col.base, d = col.data;
+  let s = 0;
+  for (let i = Math.max(0, Math.floor(a)); i < Math.min(d.length, Math.ceil(b)); i++) { const lo = Math.max(a, i), hi = Math.min(b, i + 1); if (hi > lo) s += d[i] * (hi - lo); }
+  return s;
+}
+const covers = (col, p) => p >= col.base * col.bin && p < (col.base + col.data.length) * col.bin;
+function fineAt(tt) {
+  if (live.length && tt >= live[0].t - 1500) { const i = lastIdx(live, tt); return i >= 0 && tt - live[i].t <= 2500 ? live[i] : null; }
+  const i = lastIdx(hist, tt); return i >= 0 && tt - hist[i].t <= 15000 ? hist[i] : null;
+}
+function deepAt(tt) { const i = lastIdx(deep, tt); return i >= 0 && tt - deep[i].t <= deep[i].span ? deep[i] : null; }
+function priceAt(tt) { if (live.length && tt >= live[0].t) { const i = lastIdx(live, tt); if (i >= 0) return live[i].last; } const i = lastIdx(mins, tt); return i >= 0 ? mins[i].c : NaN; }
+function firstRecorded() { let f = Infinity; for (const a of [live, hist, deep]) if (a.length) f = Math.min(f, a[0].t); return f; }
+
+function requestDraw() { if (!frame) frame = requestAnimationFrame(() => { frame = null; draw(); }); }
+function resize() { const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1; canvas.width = Math.max(1, Math.round(r.width * dpr)); canvas.height = Math.max(1, Math.round(r.height * dpr)); requestDraw(); }
+
+// ───────────────────────── drawing
+function draw() {
+  const dpr = window.devicePixelRatio || 1, W = canvas.width / dpr, H = canvas.height / dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#0A1322'; ctx.fillRect(0, 0, W, H);
+  const hw = Math.max(80, Math.floor(W - DEPTH_W - LIQ_W - AXIS_W)), hh = Math.max(80, Math.floor(H - TIME_H));
+  const lastP = isFinite(lastTrade) ? lastTrade : (live.length ? live[live.length - 1].mid : NaN);
+  ctx.font = '15px "Barlow Semi Condensed", sans-serif';
+  if (!isFinite(lastP)) { ctx.fillStyle = '#8597B0'; ctx.fillText('Loading data…', 24, 40); return; }
+  const now = Date.now();
+  // time window
+  const win = $('win').value;
+  if (view.follow && win !== 'custom') {
+    const span = win === 'fit' ? Math.min(2 * 86400e3, Math.max(90e3, (now - Math.min(firstRecorded(), now)) * 1.04)) : +win;
+    view.msPx = (mode === 'liq' && win === 'fit' ? 36 * 3600e3 : span) / hw;
+  }
+  if (!isFinite(view.msPx)) view.msPx = 20 * 60e3 / hw;
+  if (view.follow) view.tEnd = now + view.msPx * 24;
+  const tEnd = view.tEnd, tStart = tEnd - hw * view.msPx;
+  // price window
+  const rng = $('rng').value;
+  if (!isFinite(view.ppx) || (rng !== 'custom' && view.rng !== rng)) { view.rng = rng; view.ppx = lastP * 2 * (rng === 'custom' ? 0.01 : +rng) / hh; }
+  if (!isFinite(view.pc)) view.pc = lastP;
+  if (view.autoPrice) { const half = view.ppx * hh / 2, m = half * 0.3; if (lastP > view.pc + half - m || lastP < view.pc - half + m) view.pc += (lastP - view.pc) * 0.35; }
+  const top = view.pc + view.ppx * hh / 2, bottom = view.pc - view.ppx * hh / 2;
+  let step = NICE_STEP[NICE_STEP.length - 1]; for (const s of NICE_STEP) if (s / view.ppx >= 3) { step = s; break; }
+  const r0 = Math.floor(bottom / step), rows = Math.ceil(top / step) - r0;
+  const pY = (p) => (top - p) / (top - bottom) * hh, tX = (tt) => (tt - tStart) / view.msPx;
+
+  // 1) grid[x][row]: BTC waiting (book) or estimated liquidation BTC (model)
+  const grid = new Float32Array(hw * rows);
+  if (mode === 'book') {
+    let pf = null, pd = null, cache = null;
+    for (let x = 0; x < hw; x++) {
+      const tt = tStart + (x + 0.5) * view.msPx, f = fineAt(tt), d = deepAt(tt);
+      if (!f && !d) { pf = pd = null; continue; }
+      if (f !== pf || d !== pd) {
+        cache = new Float32Array(rows);
+        for (let r = 0; r < rows; r++) { const lo = (r0 + r) * step, c = lo + step / 2; cache[r] = f && covers(f, c) ? rangeSum(f, lo, step) : d && covers(d, c) ? rangeSum(d, lo, step) : 0; }
+        pf = f; pd = d;
+      }
+      grid.set(cache, x * rows);
+    }
+  } else {
+    for (const b of bands) {
+      const r = Math.floor(b.p / step) - r0; if (r < 0 || r >= rows || b.q <= 0) continue;
+      const x0 = Math.max(0, Math.floor(tX(b.t0))), x1 = Math.min(hw, Math.ceil(tX(Math.min(b.t1, now))));
+      for (let x = x0; x < x1; x++) grid[x * rows + r] += b.q;
+    }
+  }
+  const vals = [], stride = Math.max(1, Math.floor(grid.length / 60000));
+  for (let i = 0; i < grid.length; i += stride) if (grid[i] > 0) vals.push(grid[i]);
+  vals.sort((a, b) => a - b);
+  const ref = vals.length ? vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.995))] : 1;
+  const denom = (ref * 2 ** ((5 - +$('contrast').value) / 1.5)) || 1;
+  $('lg1').textContent = fmtQ(denom * 0.3); $('lg2').textContent = fmtQ(denom * 0.6); $('lg3').textContent = fmtQ(denom) + '+';
+  $('lgu').textContent = (mode === 'book' ? 'BTC' : 'est. BTC') + ' per $' + step + ' row';
+  const ph = Math.round(hh); off.width = hw; off.height = ph;
+  const img = octx.createImageData(hw, ph), px = img.data, rowOfY = new Int32Array(ph);
+  for (let y = 0; y < ph; y++) rowOfY[y] = Math.floor((top - (y + 0.5) / ph * (top - bottom)) / step) - r0;
+  for (let x = 0; x < hw; x++) for (let y = 0; y < ph; y++) {
+    const r = rowOfY[y]; let v = r >= 0 && r < rows ? grid[x * rows + r] / denom : 0; if (v > 1) v = 1;
+    const li = Math.round(v * 255) * 3, o = (y * hw + x) * 4; px[o] = LUT[li]; px[o + 1] = LUT[li + 1]; px[o + 2] = LUT[li + 2]; px[o + 3] = 255;
+  }
+  octx.putImageData(img, 0, 0);
+  ctx.save(); ctx.filter = 'blur(0.7px)'; ctx.drawImage(off, 0, 0, hw, ph, 0, 0, hw, hh); ctx.restore();
+
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, hw, hh); ctx.clip();
+  const firstT = firstRecorded();
+  if (mode === 'book' && tStart < firstT) {
+    const xF = Math.min(hw, tX(firstT));
+    ctx.fillStyle = 'rgba(133, 151, 176, 0.06)'; ctx.fillRect(0, 0, xF, hh - VOL_H);
+    if (xF > 220) { ctx.fillStyle = '#8597B0'; ctx.font = '14px "Barlow Semi Condensed", sans-serif'; ctx.fillText('No order book recorded before ' + (isFinite(firstT) ? dhm(firstT) : 'now') + '. Liquidation map has 2 days.', 12, 22); }
+  }
+  // 2) buckets for price line, bubbles and volume
+  let bms = NICE_T[NICE_T.length - 1]; for (const s of NICE_T) if (s / view.msPx >= 6) { bms = s; break; }
+  const useLive = bms < 60000 && live.length && tStart >= live[0].t - bms, B = useLive ? bms : Math.max(60000, bms), buckets = [];
+  if (useLive) {
+    for (const c of live) { if (c.t < tStart - B || c.t > tEnd) continue; const bt = Math.floor(c.t / B) * B; let k = buckets[buckets.length - 1];
+      if (!k || k.t !== bt) { k = { t: bt, c: c.last, buy: 0, sell: 0, pb: 0, ps: 0 }; buckets.push(k); }
+      k.c = c.last; k.buy += c.buy; k.sell += c.sell; if (c.buy) k.pb += c.vb * c.buy; if (c.sell) k.ps += c.vs * c.sell; }
+  } else {
+    for (let i = Math.max(0, lastIdx(mins, tStart - B)); i < mins.length; i++) { const m = mins[i]; if (m.t > tEnd) break; const bt = Math.floor(m.t / B) * B; let k = buckets[buckets.length - 1];
+      if (!k || k.t !== bt) { k = { t: bt, c: m.c, buy: 0, sell: 0, pb: 0, ps: 0 }; buckets.push(k); }
+      k.c = m.c; k.buy += m.b; k.sell += m.v - m.b; k.pb += m.c * m.b; k.ps += m.c * (m.v - m.b); }
+  }
+  const bw = B / view.msPx;
+  let vmax = 0; for (const k of buckets) vmax = Math.max(vmax, k.buy + k.sell);
+  const vy = hh - VOL_H;
+  ctx.fillStyle = 'rgba(10, 19, 34, 0.55)'; ctx.fillRect(0, vy, hw, VOL_H);
+  for (const k of buckets) { if (!vmax) break; const x = tX(k.t), w = Math.max(1, bw - 1), hb = (k.buy / vmax) * (VOL_H - 14), hs = (k.sell / vmax) * (VOL_H - 14);
+    ctx.fillStyle = 'rgba(47, 209, 126, 0.85)'; ctx.fillRect(x, hh - hb, w, hb); ctx.fillStyle = 'rgba(255, 77, 94, 0.85)'; ctx.fillRect(x, hh - hb - hs, w, hs); }
+  ctx.font = '11px "Barlow Semi Condensed", sans-serif'; ctx.fillStyle = '#D6E0EE'; ctx.textBaseline = 'bottom';
+  for (const k of buckets.slice().sort((a, b) => (b.buy + b.sell) - (a.buy + a.sell)).slice(0, 6)) if (vmax) ctx.fillText(fmtQ(k.buy + k.sell), tX(k.t) - 4, hh - ((k.buy + k.sell) / vmax) * (VOL_H - 14) - 1);
+  ctx.lineWidth = 2;
+  for (let i = 1; i < buckets.length; i++) { const a = buckets[i - 1], b = buckets[i]; ctx.strokeStyle = b.c >= a.c ? '#2FD17E' : '#FF4D5E'; ctx.beginPath(); ctx.moveTo(tX(a.t) + bw / 2, pY(a.c)); ctx.lineTo(tX(b.t) + bw / 2, pY(b.c)); ctx.stroke(); }
+  if (view.follow && buckets.length) { const lb = buckets[buckets.length - 1]; ctx.strokeStyle = '#FFF3D6'; ctx.lineWidth = 1; ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.moveTo(tX(lb.t) + bw / 2, pY(lastP)); ctx.lineTo(hw, pY(lastP)); ctx.stroke(); ctx.setLineDash([]); }
+  const bubbles = [], bm = $('bubbles').value;
+  if (bm !== 'off') {
+    const vols = buckets.map((k) => Math.max(k.buy, k.sell)).sort((a, b) => a - b), thr = bm === 'all' ? 0 : vols.length ? vols[Math.floor(vols.length * 0.8)] : 0, vM = vols.length ? vols[vols.length - 1] : 1;
+    for (const k of buckets) for (const [q, pv, side] of [[k.buy, k.pb, 'buy'], [k.sell, k.ps, 'sell']]) {
+      if (q <= 0 || q < thr) continue;
+      const p = pv / q, x = tX(k.t) + bw / 2, y = pY(p), r = Math.max(3, Math.min(16, 3 + 13 * Math.sqrt(q / vM)));
+      const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.15, x, y, r);
+      if (side === 'buy') { g.addColorStop(0, '#B8FFD6'); g.addColorStop(0.45, '#2FD17E'); g.addColorStop(1, '#0B6B3A'); } else { g.addColorStop(0, '#FFC2C8'); g.addColorStop(0.45, '#FF4D5E'); g.addColorStop(1, '#8A1222'); }
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      bubbles.push({ x, y, r, q, p, side, t: k.t });
+    }
+  }
+  const liqMarks = [];
+  for (const e of liqEvents) {
+    if (e.t < tStart || e.t > tEnd) continue;
+    const x = tX(e.t), y = pY(e.p), s = Math.max(4, Math.min(12, 4 + 6 * Math.sqrt(e.q)));
+    ctx.fillStyle = '#C77DFF'; ctx.strokeStyle = '#0A1322'; ctx.lineWidth = 1; ctx.beginPath();
+    if (e.side === 'long') { ctx.moveTo(x - s, y - s * 0.6); ctx.lineTo(x + s, y - s * 0.6); ctx.lineTo(x, y + s * 0.8); } else { ctx.moveTo(x - s, y + s * 0.6); ctx.lineTo(x + s, y + s * 0.6); ctx.lineTo(x, y - s * 0.8); }
+    ctx.closePath(); ctx.fill(); ctx.stroke(); liqMarks.push({ x, y, s, e });
+  }
+  // 3) mark the most important levels: biggest walls (book) or biggest liquidation zones (model)
+  const br = bookRows(step, r0, rows), lq = new Float32Array(rows);
+  for (const b of openBands) { const r = Math.floor(b.p / step) - r0; if (r >= 0 && r < rows) lq[r] += b.q; }
+  const nMarks = +$('marks').value, marks = [];
+  if (nMarks > 0) {
+    const pick = (arr, keep) => [...arr.keys()].filter((r) => arr[r] > 0 && keep(r)).sort((a, b) => arr[b] - arr[a]).slice(0, nMarks);
+    const pAt = (r) => (r0 + r + 0.5) * step;
+    if (mode === 'book') {
+      pick(br.a, (r) => pAt(r) >= lastP).forEach((r, i) => marks.push({ r, q: br.a[r], n: br.na[r], side: 'sell', star: i === 0 }));
+      pick(br.b, (r) => pAt(r) <= lastP).forEach((r, i) => marks.push({ r, q: br.b[r], n: br.nb[r], side: 'buy', star: i === 0 }));
+    } else {
+      pick(lq, (r) => pAt(r) >= lastP).forEach((r, i) => marks.push({ r, q: lq[r], side: 'short', star: i === 0 }));
+      pick(lq, (r) => pAt(r) < lastP).forEach((r, i) => marks.push({ r, q: lq[r], side: 'long', star: i === 0 }));
+    }
+    for (const m of marks) { m.p = pAt(m.r); m.y = pY(m.p); m.ly = m.y; }
+    marks.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < marks.length; i++) if (marks[i].ly - marks[i - 1].ly < 20) marks[i].ly = marks[i - 1].ly + 20;
+    ctx.font = '600 12px "Barlow Semi Condensed", sans-serif'; ctx.textBaseline = 'middle';
+    for (const m of marks) {
+      const col = m.side === 'sell' ? '#FF4D5E' : m.side === 'buy' ? '#2FD17E' : '#C77DFF';
+      ctx.strokeStyle = col; ctx.globalAlpha = m.star ? 0.95 : 0.6; ctx.lineWidth = m.star ? 1.6 : 1; ctx.setLineDash([6, 4]);
+      ctx.beginPath(); ctx.moveTo(0, m.y); ctx.lineTo(hw, m.y); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+      const name = m.side === 'sell' ? 'SELL WALL' : m.side === 'buy' ? 'BUY WALL' : m.side === 'long' ? 'LONG LIQ. ZONE' : 'SHORT LIQ. ZONE';
+      const txt = (m.star ? '★ ' : '') + name + '  ' + fmt(m.p) + '  ' + (mode === 'liq' ? '~' : '') + fmtQ(m.q) + ' BTC  ' + usd(m.q * m.p) + (m.n ? '  ' + fmt(m.n) + ' orders' : '');
+      const tw = ctx.measureText(txt).width + 14, lx = hw - tw - 6, ly = Math.min(hh - VOL_H - 10, Math.max(10, m.ly));
+      ctx.fillStyle = 'rgba(8, 16, 30, 0.9)'; ctx.fillRect(lx, ly - 9, tw, 18); ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(lx + 0.5, ly - 8.5, tw - 1, 17);
+      ctx.fillStyle = m.star ? '#FFF3D6' : '#D6E0EE'; ctx.fillText(txt, lx + 7, ly);
+      if (Math.abs(ly - m.y) > 2) { ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(lx + tw, ly); ctx.lineTo(hw, m.y); ctx.stroke(); }
+      m.box = [lx, ly - 9, tw, 18];
+    }
+  }
+  ctx.restore();
+
+  // 4) right side: book now, liquidation estimate, price axis, time axis
+  const xD = hw, xL = hw + DEPTH_W, xA = hw + DEPTH_W + LIQ_W;
+  ctx.fillStyle = '#0D1A2D'; ctx.fillRect(xD, 0, DEPTH_W + LIQ_W, hh);
+  let dmax = 0; for (let r = 0; r < rows; r++) dmax = Math.max(dmax, br.b[r], br.a[r]);
+  for (const [arr, col] of [[br.a, 'rgba(255, 77, 94, 0.85)'], [br.b, 'rgba(47, 209, 126, 0.85)']]) {
+    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(xD, hh);
+    for (let r = 0; r < rows; r++) ctx.lineTo(xD + (dmax ? (DEPTH_W - 6) * arr[r] / dmax : 0), pY((r0 + r + 0.5) * step));
+    ctx.lineTo(xD, 0); ctx.closePath(); ctx.fill();
+  }
+  ctx.font = '11px "Barlow Semi Condensed", sans-serif'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#FFF3D6';
+  const peaks = (arr) => [...arr.keys()].filter((r) => arr[r] > 0).sort((a, b) => arr[b] - arr[a]).slice(0, 3);
+  for (const r of peaks(br.a).concat(peaks(br.b))) { const y = pY((r0 + r + 0.5) * step); if (y > 18 && y < hh - 6) ctx.fillText(fmtQ(Math.max(br.a[r], br.b[r])), xD + 4, y); }
+  let lmax = 0; for (let r = 0; r < rows; r++) lmax = Math.max(lmax, lq[r]);
+  ctx.fillStyle = 'rgba(199, 125, 255, 0.85)';
+  for (let r = 0; r < rows; r++) if (lq[r] > 0 && lmax) ctx.fillRect(xL + 2, pY((r0 + r + 1) * step), (LIQ_W - 4) * lq[r] / lmax, Math.max(1, hh / rows - 0.5));
+  ctx.fillStyle = '#1F3352'; ctx.fillRect(xD, 0, 1, hh); ctx.fillRect(xL, 0, 1, hh); ctx.fillRect(xA, 0, 1, hh); ctx.fillRect(0, hh, W, 1);
+  ctx.fillStyle = 'rgba(10, 19, 34, 0.85)'; ctx.fillRect(xD + 1, 0, DEPTH_W + LIQ_W - 1, 16);
+  ctx.fillStyle = '#8597B0'; ctx.textBaseline = 'top'; ctx.fillText('Book now', xD + 4, 2); ctx.fillText('Liq. est.', xL + 3, 2);
+  ctx.font = '12px "Barlow Semi Condensed", sans-serif'; ctx.textBaseline = 'middle';
+  let ls = 10000; for (const s of [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000]) if (s / view.ppx >= 34) { ls = s; break; }
+  ctx.fillStyle = '#8597B0';
+  for (let p = Math.ceil(bottom / ls) * ls; p <= top; p += ls) { const y = pY(p); if (y < 8 || y > hh - 8) continue; ctx.fillRect(xA, Math.round(y), 5, 1); ctx.fillText(fmt(p), xA + 8, y); }
+  const up = buckets.length > 1 && buckets[buckets.length - 1].c >= buckets[buckets.length - 2].c, lyP = pY(lastP);
+  if (lyP > -10 && lyP < hh + 10) { const ly = Math.min(hh - 10, Math.max(10, lyP)); ctx.fillStyle = up ? '#2FD17E' : '#FF4D5E'; ctx.fillRect(xA + 1, ly - 10, AXIS_W - 2, 20); ctx.fillStyle = '#06101E'; ctx.fillText(fmt(lastP, 1), xA + 6, ly); }
+  ctx.fillStyle = '#8597B0'; ctx.textBaseline = 'top';
+  let ts = 86400e3; for (const s of [5000, 15000, 30000, 60000, 300000, 900000, 1800000, 3600000, 7200000, 14400000, 43200000, 86400e3]) if (s / view.msPx >= 110) { ts = s; break; }
+  for (let tt = Math.ceil(tStart / ts) * ts; tt <= tEnd; tt += ts) { const x = tX(tt); if (x < 24 || x > hw - 24) continue; ctx.fillRect(Math.round(x), hh, 1, 4); ctx.fillText(ts < 60000 ? hms(tt) : ts >= 43200000 ? dhm(tt) : hm(tt), x - 18, hh + 4); }
+  geom = { hw, hh, top, bottom, step, r0, rows, tStart, tEnd, grid, denom, bubbles, liqMarks, buckets, bw, xD, xL, xA, br, lq, vy, marks };
+}
+
+// ───────────────────────── hover: say what is under the mouse, in plain words
+function tipHTML(x, y) {
+  const g = geom; if (!g) return null;
+  for (const m of g.marks) if (m.box && x >= m.box[0] && x <= m.box[0] + m.box[2] && y >= m.box[1] && y <= m.box[1] + m.box[3]) {
+    if (m.side === 'sell' || m.side === 'buy') {
+      const sell = m.side === 'sell', ex = g.br.ex.map((a) => a[m.r]);
+      return `<div class="h ${sell ? 'sell' : 'buy'}">${m.star ? '★ Biggest ' : ''}${sell ? 'sell' : 'buy'} wall in view: ${fmt(m.p)}</div><div>${fmtQ(m.q)} BTC waiting to ${sell ? 'SELL' : 'BUY'} (${usd(m.q * m.p)}), ${pctS((m.p / lastTrade - 1) * 100)} from price</div><div>${ex.map((q, i) => (q > 0 ? SRC_NAME[i] + ' ' + fmtQ(q) : '')).filter(Boolean).join(', ')}${m.n ? '. ' + fmt(m.n) + ' orders on OKX + Coinbase' : ''}</div><div class="m">${sell ? 'Price rising into this wall often slows or turns, unless buyers eat through it.' : 'Price falling into this wall often slows or bounces, unless sellers eat through it.'} Walls can also be pulled at the last moment.</div>`;
+    }
+    const lg = m.side === 'long';
+    return `<div class="h liq">${m.star ? '★ Biggest ' : ''}${lg ? 'long' : 'short'} liquidation zone in view: ${fmt(m.p)}</div><div>About ${fmtQ(m.q)} BTC of ${lg ? 'longs' : 'shorts'} (${usd(m.q * m.p)}), ${pctS((m.p / lastTrade - 1) * 100)} from price</div><div class="m">${lg ? 'If price falls here, these longs can be force-sold, which can speed the drop.' : 'If price rises here, these shorts can be force-bought, which can speed the rise.'} Estimate from Bybit open interest.</div>`;
+  }
+  for (const m of g.liqMarks) if (Math.abs(x - m.x) <= m.s + 3 && Math.abs(y - m.y) <= m.s + 3) {
+    const e = m.e, lg = e.side === 'long';
+    return `<div class="h liq">${lg ? 'Long' : 'Short'} liquidated: ${fmtQ(e.q)} BTC at ${fmt(e.p, 1)}</div><div>${hms(e.t)} on ${e.ex}</div><div class="m">${lg ? 'A long ran out of margin and the exchange sold it by force, which pushes price down.' : 'A short ran out of margin and the exchange bought it back by force, which pushes price up.'}</div>`;
+  }
+  for (const b of g.bubbles) if ((x - b.x) ** 2 + (y - b.y) ** 2 <= (b.r + 2) ** 2) {
+    const buy = b.side === 'buy';
+    return `<div class="h ${buy ? 'buy' : 'sell'}">Market ${buy ? 'buys' : 'sells'}: ${fmtQ(b.q)} BTC</div><div>${hms(b.t)}, average price ${fmt(b.p, 1)}, ${usd(b.q * b.p)}</div><div class="m">${buy ? 'Traders bought at once at market, eating sell orders.' : 'Traders sold at once at market, eating buy orders.'}</div>`;
+  }
+  const tt = g.tStart + x * view.msPx, price = g.top - y / g.hh * (g.top - g.bottom), row = Math.floor(price / g.step) - g.r0, lo = (g.r0 + row) * g.step;
+  if (row < 0 || row >= g.rows) return null;
+  if (x >= g.xD && x < g.xL) {
+    const isA = g.br.a[row] >= g.br.b[row], q = isA ? g.br.a[row] : g.br.b[row], n = isA ? g.br.na[row] : g.br.nb[row];
+    if (q <= 0) return null;
+    return `<div class="h ${isA ? 'sell' : 'buy'}">${fmt(lo)} to ${fmt(lo + g.step)}, right now</div><div>${fmtQ(q)} BTC waiting to ${isA ? 'SELL' : 'BUY'} (${usd(q * lo)})</div><div>${g.br.ex.map((a, i) => (a[row] > 0 ? SRC_NAME[i] + ' ' + fmtQ(a[row]) : '')).filter(Boolean).join(', ')}${n ? '. ' + fmt(n) + ' orders on OKX + Coinbase' : ''}</div>`;
+  }
+  if (x >= g.xL && x < g.xA) {
+    const q = g.lq[row]; if (!(q > 0)) return null; const below = lo < lastTrade;
+    return `<div class="h liq">${fmt(lo)} to ${fmt(lo + g.step)}: about ${fmtQ(q)} BTC</div><div class="m">${below ? 'If price falls here, about this many longs could be force-sold' : 'If price rises here, about this many shorts could be force-bought'} (estimate from Bybit open interest).</div>`;
+  }
+  if (x >= g.hw) return null;
+  if (y >= g.vy) {
+    const k = g.buckets.find((b) => x >= (b.t - g.tStart) / view.msPx && x < (b.t - g.tStart) / view.msPx + g.bw);
+    if (!k) return null; const tot = k.buy + k.sell;
+    return `<div class="h">${hms(k.t)}: ${fmtQ(tot)} BTC traded</div><div><span class="buy">Buys ${fmtQ(k.buy)}</span>, <span class="sell">sells ${fmtQ(k.sell)}</span> (${tot ? Math.round(100 * k.buy / tot) : 0}% buys)</div><div class="m">Market volume on Binance spot in this bar.</div>`;
+  }
+  const xi = Math.max(0, Math.min(g.hw - 1, Math.floor(x))), q = g.grid[xi * g.rows + row], p0 = priceAt(tt);
+  if (mode === 'liq') {
+    if (!(q > 0)) return `<div class="m">No estimated liquidations at ${fmt(lo)} at ${hm(tt)}.</div>`;
+    const below = lo < p0;
+    return `<div class="h liq">${fmt(lo)} to ${fmt(lo + g.step)}, ${dhm(tt)}</div><div>About ${fmtQ(q)} BTC of ${below ? 'long' : 'short'} liquidations</div><div class="m">Positions opened with 10x to 100x leverage would be force-closed if price reached here (estimate). Price is often drawn toward large zones.</div>`;
+  }
+  if (!fineAt(tt) && !deepAt(tt)) return `<div class="m">No order book recorded at ${dhm(tt)}. The page records while it is open and keeps 24 hours in this browser. Use the liquidation map for older times.</div>`;
+  if (!(q > 0.0005)) return `<div class="m">${fmt(lo)} to ${fmt(lo + g.step)}: almost no orders here at ${hms(tt)}.</div>`;
+  const isAsk = isFinite(p0) ? lo >= p0 : false, rel = q / g.denom;
+  const size = rel >= 0.85 ? 'Very large wall (red)' : rel >= 0.55 ? 'Large wall (orange)' : rel >= 0.3 ? 'Medium (yellow)' : 'Small (blue)';
+  const recent = Date.now() - tt < 15000, n = recent ? (isAsk ? g.br.na[row] : g.br.nb[row]) : 0;
+  return `<div class="h ${isAsk ? 'sell' : 'buy'}">${fmt(lo)} to ${fmt(lo + g.step)}, ${hms(tt)}</div><div>${fmtQ(q)} BTC waiting to ${isAsk ? 'SELL (ask)' : 'BUY (bid)'}, ${usd(q * lo)}</div><div>${size}${n ? ', ' + fmt(n) + ' orders on OKX + Coinbase' : ''}</div><div class="m">${isAsk ? 'Sell orders above price act like a ceiling: price may stall here unless buyers eat through.' : 'Buy orders below price act like a floor: price may bounce here unless sellers eat through.'}</div>`;
+}
+function showTip(e) {
+  const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, html = tipHTML(x, y), tip = $('tip');
+  if (!html) { tip.hidden = true; return; }
+  tip.innerHTML = html; tip.hidden = false;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.max(4, Math.min(x + 16, r.width - w - 4)) + 'px'; tip.style.top = Math.max(4, Math.min(y + 14, r.height - h - 4)) + 'px';
+}
+
+// ───────────────────────── side panel
+function updatePanel(mid) {
+  const step = 25, r0 = Math.floor(mid * 0.9 / step), rows = Math.ceil(mid * 0.2 / step) + 1, br = bookRows(step, r0, rows), list = [];
+  for (let r = 0; r < rows; r++) { const p = (r0 + r) * step + step / 2; if (br.a[r] > 0 && p >= mid) list.push({ s: 'sell', p, q: br.a[r], n: br.na[r] }); if (br.b[r] > 0 && p <= mid) list.push({ s: 'buy', p, q: br.b[r], n: br.nb[r] }); }
+  const topS = list.filter((x) => x.s === 'sell').sort((a, b) => b.q - a.q).slice(0, 4), topB = list.filter((x) => x.s === 'buy').sort((a, b) => b.q - a.q).slice(0, 4);
+  $('walls').innerHTML = topS.concat(topB).map((w) => `<tr><td class="s-${w.s}">${w.s === 'sell' ? 'Sell wall' : 'Buy wall'}</td><td class="n">${fmt(w.p)}</td><td class="n">${fmtQ(w.q)}</td><td class="n">${w.n ? fmt(w.n) : '–'}</td><td class="n">${pctS((w.p / mid - 1) * 100)}</td></tr>`).join('');
+  let bq = 0, aq = 0; eachLevel('b', (p, q) => { if (p >= mid * 0.99) bq += q; }); eachLevel('a', (p, q) => { if (p <= mid * 1.01) aq += q; });
+  const bp = bq + aq ? Math.round(100 * bq / (bq + aq)) : 50;
+  let fb = 0, fs = 0; const cut = Date.now() - 6 * 60000;
+  for (let i = mins.length - 1; i >= 0 && mins[i].t >= cut; i--) { fb += mins[i].b; fs += mins[i].v - mins[i].b; }
+  const fp = fb + fs ? Math.round(100 * fb / (fb + fs)) : 50;
+  const oi = by.oi, oiL = oi.length ? oi[oi.length - 1] : null, oiAgo = (ms) => { if (!oiL) return NaN; const i = lastIdx(oi, oiL.t - ms); return i >= 0 ? (oiL.v / oi[i].v - 1) * 100 : NaN; }, c1 = oiAgo(3600e3), c4 = oiAgo(4 * 3600e3);
+  let ll = 0, lsq = 0; const h1 = Date.now() - 3600e3; for (const e of liqEvents) if (e.t >= h1) { if (e.side === 'long') ll += e.q; else lsq += e.q; }
+  const zm = new Map(); for (const b of openBands) { const k = Math.floor(b.p / 100); zm.set(k, (zm.get(k) || 0) + b.q); }
+  const zones = [...zm.entries()].map(([k, q]) => ({ p: k * 100 + 50, q })).filter((z) => Math.abs(z.p / mid - 1) <= 0.08);
+  const zL = zones.filter((z) => z.p < mid).sort((a, b) => b.q - a.q).slice(0, 3), zS = zones.filter((z) => z.p > mid).sort((a, b) => b.q - a.q).slice(0, 3);
+  const zrow = (z, who) => `<tr><td class="s-liq">${who}</td><td class="n">${fmt(z.p)}</td><td class="n">~${fmtQ(z.q)}</td><td class="n">${pctS((z.p / mid - 1) * 100)}</td></tr>`;
+  $('liqz').innerHTML = zS.map((z) => zrow(z, 'Shorts')).concat(zL.map((z) => zrow(z, 'Longs'))).join('') || '<tr><td colspan="4" class="muted">Loading the estimate…</td></tr>';
+  $('liqr').innerHTML = liqEvents.slice(-8).reverse().map((e) => `<tr><td>${hms(e.t)}</td><td class="s-liq">${e.side === 'long' ? 'Long' : 'Short'} (${e.ex})</td><td class="n">${fmt(e.p)}</td><td class="n">${fmtQ(e.q)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">None yet</td></tr>';
+  const bookTxt = bp >= 55 ? 'more buy orders are waiting below' : bp <= 45 ? 'more sell orders are waiting above' : 'buy and sell orders are about even';
+  const flowTxt = fp >= 55 ? 'buyers are pushing' : fp <= 45 ? 'sellers are pushing' : 'buying and selling are even';
+  const P = [];
+  P.push(['Order book (±1% of price)', `Buy orders below: ${fmtQ(bq)} BTC. Sell orders above: ${fmtQ(aq)} BTC. ${bookTxt[0].toUpperCase() + bookTxt.slice(1)} (${bp}% buy side).`]);
+  if (topB[0] && topS[0]) P.push(['Biggest walls (±10%)', `Buy wall ${fmt(topB[0].p)} (${pctS((topB[0].p / mid - 1) * 100)}): ${fmtQ(topB[0].q)} BTC. Sell wall ${fmt(topS[0].p)} (${pctS((topS[0].p / mid - 1) * 100)}): ${fmtQ(topS[0].q)} BTC.`]);
+  P.push(['Market trades, last 5 minutes', `${fp}% buys, ${100 - fp}% sells (${fmtQ(fb + fs)} BTC on Binance spot): ${flowTxt}.`]);
+  if (oiL) P.push(['Futures positions (Bybit open interest)', `${fmt(oiL.v)} BTC, ${isFinite(c1) ? pctS(c1) : '–'} in 1 hour, ${isFinite(c4) ? pctS(c4) : '–'} in 4 hours. ${c1 > 0.3 ? 'New positions are opening.' : c1 < -0.3 ? 'Positions are being closed.' : 'Little change.'}`]);
+  if (isFinite(by.ratio)) P.push(['Are traders long or short?', `${Math.round(by.ratio * 100)}% of Bybit accounts are long (betting up), ${Math.round((1 - by.ratio) * 100)}% short. This counts people, not money.`]);
+  if (isFinite(by.funding)) P.push(['Funding rate', `${by.funding.toFixed(4)}%: ${by.funding >= 0 ? 'longs pay shorts, so more traders want to be long.' : 'shorts pay longs, so more traders want to be short.'}`]);
+  P.push(['Liquidations, last hour (OKX + Bybit)', `Longs ${fmtQ(ll)} BTC, shorts ${fmtQ(lsq)} BTC.`]);
+  if (zL[0] || zS[0]) P.push(['Nearest big liquidation zones (estimate)', `${zL[0] ? `Below at ${fmt(zL[0].p)} (${pctS((zL[0].p / mid - 1) * 100)}): about ${fmtQ(zL[0].q)} BTC of longs. ` : ''}${zS[0] ? `Above at ${fmt(zS[0].p)} (${pctS((zS[0].p / mid - 1) * 100)}): about ${fmtQ(zS[0].q)} BTC of shorts. ` : ''}If price reaches them, forced orders can speed the move.`]);
+  $('sit').innerHTML = P.map(([k, v]) => `<p><span class="k">${k}</span>${v}</p>`).join('');
+  const lsTxt = isFinite(by.ratio) ? (by.ratio >= 0.55 ? 'most accounts are long' : by.ratio <= 0.45 ? 'most accounts are short' : 'longs and shorts are about even') : '';
+  $('summary').textContent = 'Now: ' + [flowTxt, bookTxt, lsTxt].filter(Boolean).join(', ') + '.';
+}
+
+// ───────────────────────── interaction
+function setFollow(f) { view.follow = f; if (f) view.autoPrice = true; $('live').setAttribute('aria-pressed', String(f)); }
+function zoomTime(f, x) {
+  const hw = geom ? geom.hw : 800, xa = x == null ? hw : x, tAt = view.tEnd - (hw - xa) * view.msPx;
+  view.msPx = Math.max(50, Math.min(900000, view.msPx * f)); view.tEnd = tAt + (hw - xa) * view.msPx;
+  $('win').value = 'custom'; if (x != null) setFollow(false); requestDraw();
+}
+function zoomPrice(f, y) {
+  if (!geom) return; const ya = y == null ? geom.hh / 2 : y, pAt = geom.top - ya / geom.hh * (geom.top - geom.bottom);
+  view.ppx = Math.max(0.02, Math.min(2000, view.ppx * f)); view.pc = pAt + (ya - geom.hh / 2) * view.ppx;
+  $('rng').value = 'custom'; view.rng = 'custom'; if (y != null) view.autoPrice = false; requestDraw();
+}
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault(); const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, f = e.deltaY > 0 ? 1.15 : 1 / 1.15;
+  if (e.shiftKey || (geom && x >= geom.xD)) zoomPrice(f, y); else zoomTime(f, x);
+}, { passive: false });
+let drag = null;
+canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, t: view.tEnd, p: view.pc, moved: false }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', (e) => {
+  if (drag) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) {
+      drag.moved = true; canvas.classList.add('dragging'); $('tip').hidden = true;
+      if (Math.abs(dx) > 2) { setFollow(false); view.tEnd = drag.t - dx * view.msPx; if ($('win').value !== 'custom') $('win').value = 'custom'; }
+      view.autoPrice = false; view.pc = drag.p + dy * view.ppx; requestDraw();
+    }
+  } else showTip(e);
+});
+canvas.addEventListener('pointerup', (e) => { if (drag && !drag.moved && e.pointerType !== 'mouse') showTip(e); drag = null; canvas.classList.remove('dragging'); });
+canvas.addEventListener('pointerleave', () => { if (!drag) $('tip').hidden = true; });
+canvas.addEventListener('dblclick', () => { $('win').value = 'fit'; $('rng').value = '0.01'; view.rng = null; view.pc = NaN; setFollow(true); requestDraw(); });
+$('win').addEventListener('change', () => { setFollow(true); requestDraw(); });
+$('rng').addEventListener('change', () => { view.rng = null; requestDraw(); });
+function goPrice() {
+  const p = +$('goto').value; if (!(p > 0)) { $('goto').focus(); return; }
+  view.autoPrice = false; view.pc = p;   // keep the chosen price range, centred on the typed price
+  requestDraw();
+}
+$('go').addEventListener('click', goPrice);
+$('goto').addEventListener('keydown', (e) => { if (e.key === 'Enter') goPrice(); });
+$('live').addEventListener('click', () => { setFollow(true); if ($('win').value === 'custom') $('win').value = 'fit'; view.pc = lastTrade; requestDraw(); });
+for (const [id, md] of [['m-book', 'book'], ['m-liq', 'liq']]) $(id).addEventListener('click', () => {
+  mode = md; $('m-book').setAttribute('aria-pressed', String(md === 'book')); $('m-liq').setAttribute('aria-pressed', String(md === 'liq'));
+  $('win').value = 'fit'; $('rng').value = md === 'liq' ? '0.1' : '0.01'; view.rng = null; view.pc = NaN; setFollow(true); requestDraw();
+});
+for (const id of ['contrast', 'bubbles', 'source', 'marks']) $(id).addEventListener('input', requestDraw);
+$('pause').addEventListener('click', () => { paused = !paused; $('pause').textContent = paused ? 'Resume' : 'Pause'; if (!paused) requestDraw(); });
+setInterval(() => { if (lastMsg && Date.now() - lastMsg > 10000 && $('status').dataset.kind === 'ok') setStatus('No data for ' + Math.round((Date.now() - lastMsg) / 1000) + ' s', 'bad'); }, 1000);
+
+// ───────────────────────── start
+new ResizeObserver(resize).observe($('chart'));
+resize();
+Promise.all([loadSaved(), loadServerHistory()]).then(requestDraw);
+loadKlines().then(requestDraw);
+connect(); pollOkx(); pollCb(); bybitWs();
+loadBybit(); setInterval(loadBybit, 30000);
+loadOiModel().then(requestDraw); setInterval(loadOiModel, 5 * 60000);
+loadOkxLiq(); setInterval(loadOkxLiq, 60000);
+setInterval(sample, 1000);
+}
+</script>
+</body>
+</html>

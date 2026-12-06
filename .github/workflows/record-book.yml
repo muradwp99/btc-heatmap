@@ -1,0 +1,35 @@
+# GitHub Actions workflow for the public heatmap repository (copy to .github/workflows/record-book.yml there).
+# Every 5 minutes it adds one Coinbase order book snapshot to history.json and force-pushes it to a
+# one-commit "data" branch, so the repository does not grow. The page reads it from
+# https://raw.githubusercontent.com/<owner>/<repo>/data/history.json
+name: Record BTC order book
+on:
+  schedule:
+    - cron: "*/5 * * * *"     # GitHub may run scheduled jobs late or skip some when busy
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: record-book
+  cancel-in-progress: false
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the current history
+        run: |
+          git fetch --depth=1 origin data || true
+          git show origin/data:history.json > history.json 2>/dev/null || echo '{}' > history.json
+      - name: Record one snapshot
+        run: python recorder.py history.json
+      - name: Publish to the data branch (one commit, force-pushed)
+        run: |
+          mkdir out && cp history.json out/ && cd out
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add history.json
+          git commit -q -m "Order book history $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data
